@@ -4,6 +4,9 @@
 # Flow: the site's daily build links every card that is already in this repo and lists the missing ones in
 # https://www.topsarkarijobs.com/og-manifest.json (public page facts only). This workflow renders those,
 # commits them, and asks GitHub Pages to publish. The next daily build links them. Nothing private is read.
+# Cards no deployed page links any more (expired jobs: the site switches them to the generic image) are deleted
+# (manifest `keep` list, max 60% per run). When the repo passes ~850 MB its history is squashed to one commit
+# (Sunday morning run, at most once a week).
 name: Render OG cards
 on:
   schedule:
@@ -37,14 +40,32 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}   # only raises the GitHub API rate limit for the file list
         run: |
           curl -fsS https://www.topsarkarijobs.com/image.webp -o _render/image.webp
-          python _render/og_images.py render-manifest --out . --max-render "${{ inputs.max || 1500 }}" --budget-mb 960
-      - name: Commit + publish
+          python _render/og_images.py render-manifest --out . --max-render "${{ inputs.max || 1500 }}" --budget-mb 960 --prune
+      - name: Commit (new cards, unused cards removed) + publish
         run: |
-          [ -s .og-new.txt ] || { echo "nothing new"; exit 0; }
+          if [ ! -s .og-new.txt ] && [ ! -s .og-del.txt ]; then echo "nothing to change"; exit 0; fi
           git config user.name og-cards
           git config user.email actions@github.com
-          xargs -a .og-new.txt git add --sparse --
-          git commit -q -m "OG cards: $(wc -l < .og-new.txt) new [skip ci]"
+          [ -s .og-new.txt ] && xargs -a .og-new.txt git add --sparse --
+          [ -s .og-del.txt ] && xargs -a .og-del.txt git rm -q --sparse --cached --ignore-unmatch --
+          git commit -q -m "OG cards: $(wc -l < .og-new.txt) new, $(wc -l < .og-del.txt) removed [skip ci]"
           git push
+          echo "added $(wc -l < .og-new.txt), removed $(wc -l < .og-del.txt)" >> "$GITHUB_STEP_SUMMARY"
+      - name: Squash history when the repo is big (deleted cards stay in history otherwise)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          kb=$(gh api "repos/${{ github.repository }}" --jq .size)
+          echo "repo size ${kb} KB"
+          # once a week at most (Sunday morning run): GitHub shrinks the reported size only after its own cleanup
+          if [ "$kb" -gt 870000 ] && [ "$(date -u +%u)" = 7 ] && [ "$(date -u +%H)" -lt 8 ]; then
+            git config user.name og-cards
+            git config user.email actions@github.com
+            c=$(git commit-tree "HEAD^{tree}" -m "OG cards (history squashed, repo was ${kb} KB) [skip ci]")
+            git push --force origin "$c:refs/heads/main"
+            echo "history squashed (was ${kb} KB)" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Ask GitHub Pages to publish
+        run: |
           curl -fsS -X POST -H "Authorization: Bearer ${{ github.token }}" -H "Accept: application/vnd.github+json" \
             "https://api.github.com/repos/${{ github.repository }}/pages/builds" || echo "pages build request failed (push still builds)"

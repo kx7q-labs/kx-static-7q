@@ -34,7 +34,8 @@ OG_REPO = os.environ.get("OG_REPO", "kx7q-labs/kx-static-7q")   # public repo + 
 # Cards are linked straight from GitHub Pages (free): Vercel serves no share image (owner, 2026-12-25).
 OG_URL = os.environ.get("OG_URL", "https://kx7q-labs.github.io/kx-static-7q")
 MANIFEST = "og-manifest.json"
-MANIFEST_MAX = 4000            # cards listed per day (the renderer takes them in this order)
+MANIFEST_MAX = 4000
+PRUNE_MAX_SHARE = 0.6          # never delete more than this share of the cards in one run            # cards listed per day (the renderer takes them in this order)
 IMAGE_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,90}\.jpg$")
 INVENTORY = os.path.join(OUT, "og-inventory.csv")
 ASSETS = os.environ.get("OG_ASSETS") or os.path.join(ROOT, "assets", "og")
@@ -652,6 +653,45 @@ def page_urls(dirs=("jobs", "education")):
     return out
 
 
+CARD_RE = re.compile(r'(<meta\s+(?:property|name)="(?:og:image|twitter:image)"\s+content=")'
+                     r'(?:%s/og|%s)/([a-z0-9][a-z0-9-]{0,90}\.jpg)(")' % (re.escape(BASE), re.escape(OG_URL)))
+OG_TYPE_JPEG_RE = re.compile(r'(<meta\s+property="og:image:type"\s+content=")image/jpeg(")')
+GENERIC_PNG = ("og-jobs.png", "og-study.png", "og-results.png", "og-admit.png", "og-scheme.png")
+SKIP_DIRS = {"assets", "data", "content", "node_modules", "og-out"}
+
+
+def cards_in_use(dry=False):
+    """Walk every built page. A noindex (expired) page loses its card: its share image becomes the generic one,
+    so the card can be deleted from the OG repo (owner, 2026-12-25). Returns (cards still linked, pages switched)."""
+    keep, switched = set(), 0
+    for root, dirs, files in os.walk(ROOT):
+        dirs[:] = [d for d in dirs if not d.startswith(".") and d not in SKIP_DIRS]
+        for f in files:
+            if not f.endswith(".html"):
+                continue
+            path = os.path.join(root, f)
+            with open(path, encoding="utf-8", errors="surrogateescape", newline="") as fh:
+                t = fh.read()
+            end = t.find("</head>")
+            head = t[:end] if end >= 0 else ""
+            names = [m.group(2) for m in CARD_RE.finditer(head)]
+            if not names:
+                continue
+            if public(head):        # indexable: its cards stay
+                keep.update(names)
+                continue
+            switched += 1
+            if dry:
+                continue
+            rel = os.path.relpath(path, ROOT).replace(os.sep, "/")
+            png = "og-study.png" if rel.startswith("education/") else "og-jobs.png"
+            new = CARD_RE.sub(lambda m: m.group(1) + OG_URL + "/" + png + m.group(3), head)
+            new = OG_TYPE_JPEG_RE.sub(r"\1image/png\2", new)
+            with open(path, "w", encoding="utf-8", errors="surrogateescape", newline="") as fh:
+                fh.write(new + t[end:])
+    return keep, switched
+
+
 def daily(noindex=False, dry=None):
     """Post step: link cards that exist, list the missing ones in og-manifest.json. Returns counts."""
     have = repo_files()
@@ -666,11 +706,16 @@ def daily(noindex=False, dry=None):
     # indexable first; listings and hubs before detail pages; then by URL for a stable order
     missing.sort(key=lambda r: (not r["index"], "_detail" in r["type"], r["url"]))
     items = [{k: r[k] for k in ("url", "image", "type", "data", "presenter", "index")} for r in missing[:MANIFEST_MAX]]
+    keep, switched = cards_in_use(bool(dry))
+    # keep = every card a deployed page links (+ the generic PNGs); the OG repo workflow deletes the rest
     with open(dry or os.path.join(ROOT, MANIFEST), "w", encoding="utf-8") as f:
         json.dump({"generated": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "template": TEMPLATE_VERSION,
-                   "missing": len(missing), "items": items}, f, ensure_ascii=False, separators=(",", ":"))
+                   "missing": len(missing), "items": items, "keep": sorted(keep | set(GENERIC_PNG))},
+                  f, ensure_ascii=False, separators=(",", ":"))
     with_card = sum(1 for r in records if r["image"] in have)
     return {"pages": len(records), "with_card": with_card, "linked_now": linked, "missing": len(missing),
+            "cards_in_use": len(keep), "expired_switched": switched,
+            "repo_unused": sum(1 for n in have if n.endswith(".jpg") and n not in keep),
             "missing_indexable": sum(1 for r in missing if r["index"]), "repo_files": len(have),
             "repo_mb": sum(have.values()) // 1048576}
 
@@ -692,6 +737,7 @@ def render_manifest(src, out, have_list=None, max_render=1500, budget_mb=960):
     except Exception as e:   # no manifest on the live site yet (first day) or site down: nothing to do
         print("[og] manifest unavailable:", type(e).__name__, str(e)[:120])
         return []
+    render_manifest.last = (m, None)
     if m.get("template") != TEMPLATE_VERSION:
         print("[og] manifest template %s != renderer %s: update _render/ from kx-build src/og" % (m.get("template"), TEMPLATE_VERSION))
         return []
@@ -712,6 +758,7 @@ def render_manifest(src, out, have_list=None, max_render=1500, budget_mb=960):
             print("[og] OG repo file list unavailable: nothing rendered")
             return []
         have, used = set(files), sum(files.values())
+    render_manifest.last = (m, have)
     room = max(0, budget_mb * 1048576 - used)
     todo = [i for i in m.get("items", []) if IMAGE_RE.match(i.get("image", "")) and i["image"] not in have
             and i.get("type") in T and i.get("presenter") and re.fullmatch(r"[a-z]+_\d+", i["presenter"])]
@@ -729,6 +776,23 @@ def render_manifest(src, out, have_list=None, max_render=1500, budget_mb=960):
     return new
 
 
+def prune_list(m, have, new=()):
+    """Cards in the OG repo that no deployed page links any more (expired jobs, replaced cards).
+    Safety: no keep list, a tiny keep list, or more than PRUNE_MAX_SHARE of all cards = delete nothing."""
+    keep = set(m.get("keep") or [])
+    cards = [n for n in have if n.endswith(".jpg") and "/" not in n]
+    if len(keep) < 500 or not cards:
+        print("[og] prune skipped: keep list has %d names" % len(keep))
+        return []
+    gone = sorted(n for n in cards if n not in keep and n not in set(new))
+    if len(gone) > PRUNE_MAX_SHARE * len(cards):
+        print("[og] prune refused: %d of %d cards would go (> %d%%), manifest looks wrong"
+              % (len(gone), len(cards), PRUNE_MAX_SHARE * 100))
+        return []
+    print("[og] prune: %d unused cards of %d" % (len(gone), len(cards)))
+    return gone
+
+
 # ---------------------------------------------------------------- CLI
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -738,6 +802,7 @@ def main(argv=None):
     ap.add_argument("--manifest", default=BASE + "/" + MANIFEST, help="render-manifest: URL or file")
     ap.add_argument("--have", help="render-manifest: `git ls-tree -l HEAD` output (default: GitHub API file list)")
     ap.add_argument("--budget-mb", type=int, default=960, help="render-manifest: stop before the OG repo passes this")
+    ap.add_argument("--prune", action="store_true", help="render-manifest: list cards no page links (.og-del.txt)")
     ap.add_argument("--url", action="append", help="only these page URLs")
     ap.add_argument("--force", action="store_true", help="re-render even if the image is published")
     ap.add_argument("--publish", action="store_true", help="push images to the og-images branch")
@@ -753,9 +818,14 @@ def main(argv=None):
             print("[og] daily failed:", type(e).__name__, str(e)[:200])
         return 0
     if a.command == "render-manifest":
+        render_manifest.last = (None, None)
         new = render_manifest(a.manifest, a.out, a.have, a.max_render or 1500, a.budget_mb)
         with open(os.path.join(a.out, ".og-new.txt"), "w", encoding="utf-8") as f:
             f.write("".join(n + "\n" for n in new))
+        m, have = render_manifest.last
+        gone = prune_list(m, have, new) if (a.prune and m and have) else []
+        with open(os.path.join(a.out, ".og-del.txt"), "w", encoding="utf-8") as f:
+            f.write("".join(n + "\n" for n in gone))
         return 0
     if a.url and a.publish:
         ap.error("--url is a local rebuild; publishing needs the full page list")
