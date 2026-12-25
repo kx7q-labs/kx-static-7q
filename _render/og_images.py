@@ -687,7 +687,11 @@ def load_manifest(src):
 def render_manifest(src, out, have_list=None, max_render=1500, budget_mb=960):
     """OG repo workflow: render the manifest's missing cards into `out`, within the Pages size budget.
     Returns the list of new file names."""
-    m = load_manifest(src)
+    try:
+        m = load_manifest(src)
+    except Exception as e:   # no manifest on the live site yet (first day) or site down: nothing to do
+        print("[og] manifest unavailable:", type(e).__name__, str(e)[:120])
+        return []
     if m.get("template") != TEMPLATE_VERSION:
         print("[og] manifest template %s != renderer %s: update _render/ from kx-build src/og" % (m.get("template"), TEMPLATE_VERSION))
         return []
