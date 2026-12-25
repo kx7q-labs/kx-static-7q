@@ -1,0 +1,371 @@
+{
+ "version": "2.0",
+ "note": "Transparent waist-up presenters sliced from the owner's 5x6 sheet. Bottom flush with footer; never stretch or mirror.",
+ "characters": [
+  {
+   "id": "female_01",
+   "file": "female_01.png",
+   "width": 460,
+   "height": 394,
+   "gender": "female",
+   "description": "blue saree",
+   "tone": "warm"
+  },
+  {
+   "id": "female_02",
+   "file": "female_02.png",
+   "width": 416,
+   "height": 396,
+   "gender": "female",
+   "description": "black blazer",
+   "tone": "formal"
+  },
+  {
+   "id": "female_03",
+   "file": "female_03.png",
+   "width": 332,
+   "height": 396,
+   "gender": "female",
+   "description": "red kurti",
+   "tone": "warm"
+  },
+  {
+   "id": "female_04",
+   "file": "female_04.png",
+   "width": 326,
+   "height": 398,
+   "gender": "female",
+   "description": "mint blazer",
+   "tone": "formal"
+  },
+  {
+   "id": "female_05",
+   "file": "female_05.png",
+   "width": 460,
+   "height": 396,
+   "gender": "female",
+   "description": "yellow saree",
+   "tone": "warm"
+  },
+  {
+   "id": "female_06",
+   "file": "female_06.png",
+   "width": 432,
+   "height": 392,
+   "gender": "female",
+   "description": "pink kurti",
+   "tone": "warm"
+  },
+  {
+   "id": "female_07",
+   "file": "female_07.png",
+   "width": 332,
+   "height": 398,
+   "gender": "female",
+   "description": "green saree",
+   "tone": "warm"
+  },
+  {
+   "id": "female_08",
+   "file": "female_08.png",
+   "width": 438,
+   "height": 394,
+   "gender": "female",
+   "description": "navy blazer",
+   "tone": "formal"
+  },
+  {
+   "id": "female_09",
+   "file": "female_09.png",
+   "width": 316,
+   "height": 398,
+   "gender": "female",
+   "description": "magenta saree",
+   "tone": "warm"
+  },
+  {
+   "id": "female_10",
+   "file": "female_10.png",
+   "width": 322,
+   "height": 394,
+   "gender": "female",
+   "description": "teal kurti",
+   "tone": "warm"
+  },
+  {
+   "id": "female_11",
+   "file": "female_11.png",
+   "width": 348,
+   "height": 380,
+   "gender": "female",
+   "description": "black kurti with dupatta",
+   "tone": "warm"
+  },
+  {
+   "id": "female_12",
+   "file": "female_12.png",
+   "width": 378,
+   "height": 378,
+   "gender": "female",
+   "description": "maroon blazer",
+   "tone": "formal"
+  },
+  {
+   "id": "female_13",
+   "file": "female_13.png",
+   "width": 318,
+   "height": 384,
+   "gender": "female",
+   "description": "pink saree",
+   "tone": "warm"
+  },
+  {
+   "id": "female_14",
+   "file": "female_14.png",
+   "width": 314,
+   "height": 386,
+   "gender": "female",
+   "description": "blue print kurti",
+   "tone": "warm"
+  },
+  {
+   "id": "female_15",
+   "file": "female_15.png",
+   "width": 442,
+   "height": 382,
+   "gender": "female",
+   "description": "navy blazer",
+   "tone": "formal"
+  },
+  {
+   "id": "male_01",
+   "file": "male_01.png",
+   "width": 438,
+   "height": 294,
+   "gender": "male",
+   "description": "blue suit",
+   "tone": "formal"
+  },
+  {
+   "id": "male_02",
+   "file": "male_02.png",
+   "width": 296,
+   "height": 306,
+   "gender": "male",
+   "description": "black blazer",
+   "tone": "formal"
+  },
+  {
+   "id": "male_03",
+   "file": "male_03.png",
+   "width": 308,
+   "height": 308,
+   "gender": "male",
+   "description": "light blue shirt",
+   "tone": "formal"
+  },
+  {
+   "id": "male_04",
+   "file": "male_04.png",
+   "width": 284,
+   "height": 310,
+   "gender": "male",
+   "description": "green shirt",
+   "tone": "formal"
+  },
+  {
+   "id": "male_05",
+   "file": "male_05.png",
+   "width": 430,
+   "height": 304,
+   "gender": "male",
+   "description": "white shirt",
+   "tone": "formal"
+  },
+  {
+   "id": "male_06",
+   "file": "male_06.png",
+   "width": 366,
+   "height": 304,
+   "gender": "male",
+   "description": "maroon shirt",
+   "tone": "formal"
+  },
+  {
+   "id": "male_07",
+   "file": "male_07.png",
+   "width": 268,
+   "height": 302,
+   "gender": "male",
+   "description": "navy shirt",
+   "tone": "formal"
+  },
+  {
+   "id": "male_08",
+   "file": "male_08.png",
+   "width": 310,
+   "height": 304,
+   "gender": "male",
+   "description": "black shirt",
+   "tone": "formal"
+  },
+  {
+   "id": "male_09",
+   "file": "male_09.png",
+   "width": 430,
+   "height": 292,
+   "gender": "male",
+   "description": "grey suit",
+   "tone": "formal"
+  },
+  {
+   "id": "male_10",
+   "file": "male_10.png",
+   "width": 280,
+   "height": 300,
+   "gender": "male",
+   "description": "blue shirt",
+   "tone": "formal"
+  },
+  {
+   "id": "male_11",
+   "file": "male_11.png",
+   "width": 420,
+   "height": 254,
+   "gender": "male",
+   "description": "white shirt",
+   "tone": "formal"
+  },
+  {
+   "id": "male_12",
+   "file": "male_12.png",
+   "width": 332,
+   "height": 254,
+   "gender": "male",
+   "description": "checked shirt",
+   "tone": "warm"
+  },
+  {
+   "id": "male_13",
+   "file": "male_13.png",
+   "width": 270,
+   "height": 252,
+   "gender": "male",
+   "description": "navy blazer",
+   "tone": "formal"
+  },
+  {
+   "id": "male_14",
+   "file": "male_14.png",
+   "width": 308,
+   "height": 258,
+   "gender": "male",
+   "description": "black hoodie",
+   "tone": "warm"
+  },
+  {
+   "id": "male_15",
+   "file": "male_15.png",
+   "width": 258,
+   "height": 258,
+   "gender": "male",
+   "description": "maroon shirt",
+   "tone": "formal"
+  }
+ ],
+ "pools": {
+  "formal_pool": [
+   "female_02",
+   "female_04",
+   "female_08",
+   "female_12",
+   "female_15",
+   "male_01",
+   "male_02",
+   "male_03",
+   "male_04",
+   "male_05",
+   "male_06",
+   "male_07",
+   "male_08",
+   "male_09",
+   "male_10",
+   "male_11",
+   "male_13",
+   "male_15"
+  ],
+  "warm_pool": [
+   "female_01",
+   "female_03",
+   "female_05",
+   "female_06",
+   "female_07",
+   "female_09",
+   "female_10",
+   "female_11",
+   "female_13",
+   "female_14",
+   "male_01",
+   "male_02",
+   "male_03",
+   "male_04",
+   "male_05",
+   "male_06",
+   "male_07",
+   "male_08",
+   "male_09",
+   "male_10",
+   "male_11",
+   "male_12",
+   "male_13",
+   "male_14",
+   "male_15"
+  ],
+  "all_pool": [
+   "female_01",
+   "female_02",
+   "female_03",
+   "female_04",
+   "female_05",
+   "female_06",
+   "female_07",
+   "female_08",
+   "female_09",
+   "female_10",
+   "female_11",
+   "female_12",
+   "female_13",
+   "female_14",
+   "female_15",
+   "male_01",
+   "male_02",
+   "male_03",
+   "male_04",
+   "male_05",
+   "male_06",
+   "male_07",
+   "male_08",
+   "male_09",
+   "male_10",
+   "male_11",
+   "male_12",
+   "male_13",
+   "male_14",
+   "male_15"
+  ]
+ },
+ "template_pool_map": {
+  "job_detail": "formal_pool",
+  "offline_job_detail": "formal_pool",
+  "upcoming_job_detail": "formal_pool",
+  "result_detail": "formal_pool",
+  "admit_card_detail": "formal_pool",
+  "answer_key_detail": "formal_pool",
+  "notification_detail": "formal_pool",
+  "admission_detail": "warm_pool",
+  "education_update_detail": "warm_pool",
+  "government_scheme_detail": "warm_pool",
+  "default": "all_pool"
+ },
+ "selection_rule": "character_id = pool[int(sha1(canonical_url)[:8],16) % len(pool)] ; stable per URL, varied across URLs; character id is part of the image content hash."
+}

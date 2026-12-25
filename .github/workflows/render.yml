@@ -1,0 +1,50 @@
+# Renders per-page share cards (1200x630 JPEG) for www.topsarkarijobs.com.
+# Source of truth: kx-build src/og/ (copied here by tools/og_sync_static.py). OG-02, 2026-12-25.
+#
+# Flow: the site's daily build links every card that is already in this repo and lists the missing ones in
+# https://www.topsarkarijobs.com/og-manifest.json (public page facts only). This workflow renders those,
+# commits them, and asks GitHub Pages to publish. The next daily build links them. Nothing private is read.
+name: Render OG cards
+on:
+  schedule:
+    - cron: '30 5 * * *'     # 11:00 IST, after the site's daily deploy
+    - cron: '30 11 * * *'    # 17:00 IST, second chance
+  workflow_dispatch:
+    inputs:
+      max: { description: 'Cards to render this run', default: '1500' }
+permissions:
+  contents: write
+  pages: write
+concurrency: { group: render-og, cancel-in-progress: false }
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          filter: blob:none            # the images are not needed: only _render/ is checked out
+          sparse-checkout: |
+            /_render/
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.11' }
+      - run: pip install -q playwright==1.58.0 && python -m playwright install --with-deps chromium
+      - name: Render the cards the live site is missing
+        env:
+          SITE_ROOT: _render
+          GITHUB_TOKEN: ${{ github.token }}   # only raises the GitHub API rate limit for the file list
+        run: |
+          curl -fsS https://www.topsarkarijobs.com/image.webp -o _render/image.webp
+          python _render/og_images.py render-manifest --out . --max-render "${{ inputs.max || 1500 }}" --budget-mb 960
+      - name: Commit + publish
+        run: |
+          [ -s .og-new.txt ] || { echo "nothing new"; exit 0; }
+          git config user.name og-cards
+          git config user.email actions@github.com
+          xargs -a .og-new.txt git add --sparse --
+          git commit -q -m "OG cards: $(wc -l < .og-new.txt) new [skip ci]"
+          git push
+          curl -fsS -X POST -H "Authorization: Bearer ${{ github.token }}" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/pages/builds" || echo "pages build request failed (push still builds)"
