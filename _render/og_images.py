@@ -18,7 +18,12 @@ v2 daily flow (OG-02, 2026-12-25). The daily job cannot push to the public OG re
         og-manifest.json (public, deployed with the site). Never fails the build.
   python _render/og_images.py render-manifest     # workflow inside kx7q-labs/kx-static-7q: reads the live
         og-manifest.json, renders the missing cards, commits them. The next daily build links them.
-A page therefore links a card only after the card is in the OG repo (no broken previews).
+Same-morning cards (OG-03, 2026-12-26), only with the secret OG_PUSH_TOKEN (may write to the OG repo, nothing else):
+  `daily` also sends the missing indexable cards to the OG repo (_queue/manifest.json) and links them at once; that push
+        starts the render workflow there (free public minutes, ~2 min) while this build is still packing the site;
+  python src/og/og_images.py confirm <dist>       # before the deploy: a card that did not arrive -> generic image
+No token, or the send fails = the flow above (card one day later).
+A page therefore never goes live with a card that is not in the OG repo (no broken previews).
 """
 import argparse, asyncio, base64, csv, datetime, glob, hashlib, html, json, os, re, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
@@ -28,14 +33,20 @@ from og_template import HTML, ICONS
 ROOT = os.environ.get('SITE_ROOT') or os.getcwd()
 BASE = "https://www.topsarkarijobs.com"
 BRANCH = os.environ.get("OG_BRANCH", "og-images")   # v2: public repo tsj-og uses "main" (GitHub Pages)
-TEMPLATE_VERSION = "4"
+TEMPLATE_VERSION = "5"          # og_template.py layout: the OG repo renderer must match (5 = up to 4 facts, OG-04)
+CARD_KEY = "4"                  # part of every card name; keep it: listing cards did not change, so they are not drawn again
 OUT = os.path.join(ROOT, "og-out")
 OG_REPO = os.environ.get("OG_REPO", "kx7q-labs/kx-static-7q")   # public repo + GitHub Pages: the cards
 # Cards are linked straight from GitHub Pages (free): Vercel serves no share image (owner, 2026-12-25).
 OG_URL = os.environ.get("OG_URL", "https://kx7q-labs.github.io/kx-static-7q")
 MANIFEST = "og-manifest.json"
 MANIFEST_MAX = 4000
+QUEUE = "_queue/manifest.json"   # in the OG repo: cards to render now (OG-03)
+QUEUE_MAX = 1500                 # = the renderer's limit for one run (~35 s for 1500 cards)
+PENDING = ".og-pending.json"     # in the build: linked cards that the OG repo is still rendering
 PRUNE_MAX_SHARE = 0.6          # never delete more than this share of the cards in one run            # cards listed per day (the renderer takes them in this order)
+CAP_MB = int(os.environ.get("OG_CAP_MB", "800"))   # OG-05: above this the oldest cards are given up (GitHub Pages limit 1 GB)
+CARD_BYTES = 78_000              # size of a card that is not made yet (measured: 73 KB on average)
 IMAGE_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,90}\.jpg$")
 INVENTORY = os.path.join(OUT, "og-inventory.csv")
 ASSETS = os.environ.get("OG_ASSETS") or os.path.join(ROOT, "assets", "og")
@@ -259,7 +270,9 @@ def short_title(kind, h1, page):
     """The site's own short share title, with year and status word kept."""
     m = re.search(r'<meta property="og:title" content="([^"]*)"', page)
     t = html.unescape(m.group(1)).split(" | ")[0] if m else ""
-    t = re.sub(r"\s*\(\d[\d,]* Posts?\)", "", t).strip()
+    t = re.sub(r"\s*\(\d(?:[^()]|\([^()]*\))* Posts?\)", "", t).strip()
+    t = re.sub(r"\s*[-–]\s*Apply(?: (?:Online|Offline))?(?: for?)?$", "", t)    # half-cut tail of the SEO title
+    t = re.sub(r"\s*\([^()]*$", "", t)     # "... Walkin (Sampling": bracket never closed
     if len(h1) <= 60 or len(t) < 15 or t.endswith(("...", "…")):
         return h1
     year = re.search(r"\b20\d\d(?:-\d\d)?\b", h1)
@@ -269,6 +282,194 @@ def short_title(kind, h1, page):
     if year and year.group(0) not in t:
         t += " " + year.group(0)
     return t
+
+
+# ---- facts per page type (owner, 2026-12-26, OG-04):
+#   job: last date, posts, qualification, location      upcoming: form start, posts, qualification, location
+#   admit card: exam date     result: result date       answer key: answer key date
+#   admission: last date, qualification                 education: the date that fits the title
+MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*"
+ONE_DATE = re.compile(r"\b(?:(?P<iso>20\d\d-\d\d?-\d\d?)|(?P<num>\d\d?[./-]\d\d?[./-]20\d\d)|(?P<dmy>\d\d?(?:st|nd|rd|th)?[ -]%s[., -]*20\d\d)"
+                      r"|(?P<mdy>%s\.? \d\d?(?:st|nd|rd|th)?,? 20\d\d))" % (MONTH, MONTH), re.I)
+
+
+def tidy_date(value):
+    """A date as the card shows it: one calendar date -> 31-12-2026; a short range or "August 2026" as written; else ""."""
+    v = re.sub(r"^post date:\s*", "", clean(value), flags=re.I)
+    if re.search(r"\bwithin\b|\bdays? (?:from|before|after)|as per|to be |soon|notif|yet", v, re.I):
+        return ""
+    found = {}
+    for m in ONE_DATE.finditer(v):
+        g = {k: x for k, x in m.groupdict().items() if x}
+        k, x = next(iter(g.items()))
+        try:
+            if k == "iso":
+                y, mo, da = map(int, x.split("-"))
+            elif k == "num":
+                da, mo, y = map(int, re.split(r"[./-]", x))
+            else:
+                y = int(x[-4:])
+                da = int(re.search(r"\d\d?", x[:-4]).group())
+                mo = "jan feb mar apr may jun jul aug sep oct nov dec".split().index(re.search(MONTH, x, re.I).group()[:3].lower()) + 1
+            found[datetime.date(y, mo, da)] = 1
+        except ValueError:
+            pass
+    bare = re.sub(r"\s*\([^)]*\)", "", v).strip(" .,")
+    span = re.search(r"\d\s*(?:-|–|&|to|and|,)\s*\d\d?(?:st|nd|rd|th)?\s+%s" % MONTH, bare, re.I)
+    if len(found) == 1 and not span:
+        return next(iter(found)).strftime("%d-%m-%Y")
+    if len(bare) <= 26 and (found or re.search(MONTH + r".*20\d\d", bare, re.I)):
+        return bare
+    return ""
+
+
+def stats_of(page):
+    """{label: value} of the fact boxes under the H1 (cleaner than the tables)."""
+    out = {}
+    for v, l in re.findall(r'class="stat-val[^"]*"[^>]*>(.*?)</div>\s*<div class="stat-(?:lbl|label)"[^>]*>(.*?)</div>', page, re.S):
+        v = clean(re.sub(r'<span class="dp-chip.*?</span>', "", v, flags=re.S))
+        if v and v not in ("—", "-"):
+            out.setdefault(clean(l).lower(), v)
+    return out
+
+
+def shorten(value, limit=24):
+    """"10th, 12th, ITI, Diploma" -> "10th, 12th आदि": whole words only, never a cut word."""
+    v = re.sub(r"\s*\([^)]*\)?", "", clean(value)).rstrip("…. ,;")
+    if len(v) <= limit:
+        return v
+    kept = ""
+    for part in re.split(r"\s*[,;]\s*|\s+/\s+", v):
+        if len(kept) + len(part) + 2 > limit - 4:      # room for " आदि"
+            break
+        kept += (", " if kept else "") + part
+    return kept + " आदि" if kept else ""
+
+
+def place(value):
+    """"Office of the CRCS, Vigyan Bhawan, New Delhi, Delhi" -> "New Delhi, Delhi"; a phrase that names no place -> ""."""
+    v = re.sub(r"\s*\([^)]*\)?", "", clean(value))
+    if v.endswith(("…", "...")):    # cut by the page itself
+        return ""
+    v = v.strip(" .,;")
+    if len(v) > 24 or re.match(r"(?:office|department|dept)", v, re.I):
+        v = ", ".join([x.strip() for x in v.split(",")][-2:])
+        if len(v) > 24:
+            v = v.split(",")[-1].strip()
+    bad = r"^(?:office|department|dept|initial|any |select|within|through|as per)|\b(?:of|at|the|and|in|for|to|from|various)$"
+    return "" if len(v) > 24 or len(v) < 3 or re.search(bad, v, re.I) else v
+
+
+def days_left_text(sources, pattern):
+    """"Within 21 days from publication ..." -> "21 दिन के अंदर" (the notice prints no calendar date)."""
+    for src in sources:
+        for k, v in src.items():
+            m = re.search(pattern, k) and re.match(r"(?:within )?(\d\d?) days\b", v, re.I)
+            if m:
+                return m.group(1) + " दिन के अंदर"
+    return ""
+
+
+def first_date(sources, *patterns):
+    """First usable date, pattern by pattern (fact boxes, then tables)."""
+    for p in patterns:
+        for src in sources:
+            for k, v in src.items():
+                if re.search(p, k) and tidy_date(v):
+                    return tidy_date(v)
+    return ""
+
+
+LAST = r"^last date(?! (?:pay|of fee|with|for fee|to pay))|^(?:registration|application|form)[a-z ]* last date|closing date"
+EDU_DATES = (   # title says what the page is about -> which date matters
+    (r"answer key", "Answer Key Date", (r"^answer key",)),
+    (r"merit list|rank list", "Merit List Date", (r"merit list", r"^result", r"release date$")),
+    (r"re-?evaluation|re-?valuation|re-?checking|re-?totall?ing|exam form|registration|application form|supplementary form", "अंतिम तिथि", (LAST,)),
+    (r"admit card|hall ticket|call letter", "Exam Date", (r"^(?:first )?exam (?:start )?dates?",)),
+    (r"time ?table|date ?sheet|routine|exam schedule|exam date|datesheet", "Exam Date", (r"^(?:first )?exam (?:start )?dates?", r"start date")),
+    (r"result|score ?card|marksheet", "Result Date", (r"^result", r"result (?:release|declar)", r"^release date")),
+    (r"counsell?ing|seat allot|allotment", "Counselling Date", (r"counsell?ing.*date|counsell?ing", r"allotment.*(?:date|result)")),
+    (r"admission|entrance|apply|form", "अंतिम तिथि", (LAST,)),
+)
+
+
+def facts_of(kind, title, page, table):
+    """([["calendar", label, value], ...], state line for the share text)."""
+    st = stats_of(page)
+    src = (st, table)
+    last = first_date(src, LAST)
+    m = re.search(r"\bfor (\d[\d,]*) (?:[A-Za-z]+ )?(?:Post|Vacanc)|\b(\d[\d,]*)\+? (?:Posts?|Vacanc)", title)
+    posts = next((g for g in m.groups() if g), "") if m else ""
+    if not posts:
+        for k in ("total post", "expected post", "vacancies", "post"):
+            m = re.match(r"(\d[\d,]*)(?![\d.]*%)\b", st.get(k, ""))
+            if m and int(m.group(1).replace(",", "")) and not re.fullmatch(r"20[23]\d", m.group(1)):
+                posts = m.group(1).lstrip("0")
+                break
+    qual = next((q for q in ["B.E" if st.get("qualification") == "be" else shorten(st.get("qualification", ""))] + [shorten(v) for k, v in table.items()
+                 if re.search(r"^(?:educational? )?qualification", k)] if len(q) > 2), "")
+    loc = next((x for x in [place(st.get("location", ""))] + [place(v) for k, v in table.items()
+                if re.search(r"^job location|^location", k)] if x), "")
+    exam = first_date(src, r"^(?:first )?exam (?:start )?dates?")
+    notice = first_date(src, r"^notice date", r"^notification date|^date of notice|^post date", r"^last updated")
+
+    def past(v):
+        return bool(as_date(v)) and as_date(v) <= today()
+
+    state = ""
+    if kind == "result_detail":
+        when = first_date(src, r"^result")
+        state = "Result Declared" if past(when) else ""
+        rows_ = [("Result Date", when)] if when else [("Exam Date", exam)]
+    elif kind == "admit_card_detail":
+        when = first_date(src, r"^admit card")
+        state = "Admit Card Released" if past(when) else ""
+        rows_ = [("Exam Date", exam)] if exam else [("Admit Card Date", when)]
+    elif kind == "answer_key_detail":
+        when = first_date(src, r"^answer key")
+        word = "Final " if re.search(r"\bfinal\b", title, re.I) else (
+            "Provisional " if re.search(r"\bprovisional\b", title, re.I) else "")
+        state = word + "Answer Key Released" if past(when) else (word + "Answer Key" if word else "")
+        rows_ = [("Answer Key Date", when)] if when else [("Exam Date", exam)]
+    elif kind == "admission_detail":
+        state = "Admission Open" if as_date(last) and not past(last) else ""
+        need = " ".join(v for k, v in table.items() if re.search(r"^(?:educational? )?qualification|^eligib", k))
+        for rx, name in ((r"10\s*\+\s*2|class (?:12|xii)\b|12th|intermediate|higher secondary", "12th Pass"),
+                         (r"class (?:10|x)\b|10th|matric|hslc", "10th Pass"), (r"\bgraduat|bachelor|degree", "Graduate")):
+            if re.search(rx, need, re.I):
+                qual = name
+                break
+        course = next((c for c in [shorten(st.get("course / sem", ""))] + [shorten(v) for k, v in table.items()
+                       if re.search(r"^(?:admission )?courses?(?: covered| offered| name)?$", k)] if len(c) > 1), "")
+        rows_ = [("अंतिम तिथि", last), ("योग्यता", qual) if qual else ("Course", course)]
+    elif kind == "upcoming_job_detail":
+        start = first_date(src, r"^form start", r"^(?:online )?(?:application|apply|registration)[a-z ]*start|application begin|^start date")
+        state = "%s पद" % posts if posts else "Notification Soon"
+        rows_ = [("आवेदन शुरू", start), ("कुल पद", posts), ("योग्यता", qual), ("Location", loc)]
+    elif kind == "education_update_detail":
+        rows_ = []
+        for rx, label, keys in EDU_DATES:
+            if re.search(rx, title, re.I):
+                when = first_date(src, *keys)
+                if when:
+                    rows_ = [(label, when)]
+                break
+        if not rows_:   # the date the title asks for is not on the page: the nearest one that is
+            rows_ = [next(((l, v) for l, v in (("अंतिम तिथि", last), ("Exam Date", exam)) if v), ("Notice Date", notice))]
+    elif kind in ("job_detail", "offline_job_detail", "walkin_detail"):
+        rows_ = [("अंतिम तिथि", last or days_left_text(src, LAST))]
+        if kind == "walkin_detail":
+            walk = first_date(src, r"walk[- ]?in.*date|^date of walk", r"^walk[- ]?in interview", r"^interview")
+            rows_ = [("Walk-in Date", walk)] if walk else rows_
+        rows_ += [("कुल पद", posts), ("योग्यता", qual), ("Location", loc)]
+    elif kind == "syllabus_detail":
+        rows_ = [("Exam Date", exam)]
+    else:
+        rows_ = [("अंतिम तिथि", last), ("योग्यता", qual)]
+    rows_ = [r for r in rows_ if r[1]]
+    if not rows_ and notice:
+        rows_ = [("Notice Date", notice)]
+    return [["calendar", label, v] for label, v in rows_][:4], state
 
 
 def fields(url, kind, page):
@@ -283,55 +484,9 @@ def fields(url, kind, page):
         if kind == "state_hub_article":
             return d
         t = rows(page)
-        total = re.search(r"\bfor (\d[\d,]*) (?:[A-Za-z]+ )?(?:Post|Vacanc)|\b(\d[\d,]*) (?:Posts?|Vacanc)", title)
-        total = next((g for g in total.groups() if g), "") if total else ""
         d["title"] = short_title(kind, title, page)
-        org = pick(t, r"^organi[sz]ation", 40)
-        loc = pick(t, r"^job location|^location", 30)
-        if org == loc:  # state name stored as organisation: not an institution
-            org = ""
-        qual = pick(t, r"qualification", 24)
-        if "," in qual:  # a list of alternatives, not one qualification
-            qual = ""
-        last = pick(t, r"last date (?!pay)|last date for|^last date$|closing date", 24)
-        start = pick(t, r"application (begin|start)|^start date|apply start", 24)
-        exam = pick(t, r"^exam date", 24)
-
-        def released(value):
-            return bool(as_date(value)) and as_date(value) <= today()
-
-        chips = []
-        if kind == "result_detail":
-            when = pick(t, r"^result (declared )?date|^result$", 24)
-            d["banner"] = "Result Declared" if released(when) else ""
-            chips = [("Result Date", when), ("Exam Date", exam), ("विभाग", org)]
-        elif kind == "admit_card_detail":
-            when = pick(t, r"^admit card", 24)
-            d["banner"] = "Admit Card Released" if released(when) else ""
-            chips = [("Exam Date", exam), ("Admit Card", when), ("विभाग", org)]
-        elif kind == "answer_key_detail":
-            when = pick(t, r"^answer key", 24)
-            word = "Final " if re.search(r"\bfinal\b", title, re.I) else (
-                "Provisional " if re.search(r"\bprovisional\b", title, re.I) else "")
-            d["banner"] = word + "Answer Key Released" if released(when) else (word + "Answer Key" if word else "")
-            chips = [("Exam Date", exam), ("Answer Key Date", when), ("विभाग", org)]
-        elif kind == "admission_detail":
-            d["banner"] = "Admission Open" if as_date(last) and as_date(last) >= today() else ""
-            chips = [("अंतिम तिथि", last), ("Exam Date", exam), ("संस्थान", org)]
-        elif kind == "upcoming_job_detail":
-            d["banner"] = "%s पद" % total if total else "Notification Soon"
-            chips = [("आवेदन शुरू", start), ("योग्यता", qual), ("विभाग", org)]
-        elif kind == "education_update_detail":
-            chips = [("अंतिम तिथि", last), ("Exam Date", exam), ("संस्थान", org), ("राज्य", loc)]
-        else:
-            if total:
-                d["banner"] = "कुल पद: %s" % total
-            elif kind == "walkin_detail":
-                d["banner"] = "Walk-in Interview"
-            chips = [("अंतिम तिथि", last), ("योग्यता", qual), ("विभाग", org), ("Location", loc)]
-            if kind == "offline_job_detail":
-                chips.insert(1, ("आवेदन", "Offline"))
-        d["chips"] = [["calendar", label, show_date(v)] for label, v in chips if v][:3]
+        d["hot"] = 1            # the first fact is the yellow one
+        d["chips"], d["state"] = facts_of(kind, title, page, t)
         return d
     page_no = re.search(r"/page-?(\d+)/?$", url)
     if page_no:
@@ -370,6 +525,8 @@ def assets():
 
 def presenter(url, kind, pools, tmap):
     pool = pools[tmap.get(kind, tmap["default"])]
+    if kind.endswith("_detail"):   # half women, half men (the lists hold more men); listing cards keep their face, so they are not drawn again
+        pool = [p for p in pool if p.startswith("female" if int(sha(url.encode())[8:12], 16) % 2 else "male")] or pool
     return pool[int(sha(url.encode())[:8], 16) % len(pool)]
 
 
@@ -396,6 +553,67 @@ def indexable(page):
     return public(page) is True
 
 
+# OG-05: which cards go first when the OG repo gets full: (order, days that must have passed since the date on the card).
+# Job and listing cards are not here: they never go (a closed job loses its card anyway, see cards_in_use).
+GIVE_UP = {"admit_card_detail": (1, 1), "answer_key_detail": (2, 60), "result_detail": (2, 60),
+           "education_update_detail": (3, 90), "admission_detail": (3, 90), "syllabus_detail": (3, 90), "upcoming_job_detail": (4, 7)}
+WALKIN_DAYS = 40    # owner, 26 Dec: a walk-in card goes 40 days after the walk-in date, also when there is room
+GIVE_UP_PNG = {"walkin_detail": "og-jobs.png", "admit_card_detail": "og-admit.png", "answer_key_detail": "og-results.png", "result_detail": "og-results.png",
+               "upcoming_job_detail": "og-jobs.png"}
+
+
+def latest_date(value):
+    """The last calendar date in a card value: "15-16 December 2026" -> 16th; "First week February 2027" -> 28 Feb; no date -> None."""
+    found = [as_date(tidy_date(m.group())) for m in ONE_DATE.finditer(value)]
+    m = re.search(r"(%s)[a-z ,]*(20\d\d)" % MONTH, value, re.I)
+    if m and not any(found):
+        found = [datetime.datetime.strptime("28 %s %s" % (m.group(1)[:3], m.group(2)), "%d %b %Y").date()]
+    found = [d for d in found if d]
+    return max(found) if found else None
+
+
+def give_up_rank(kind, data, page):
+    """[order, date] when this page's card may be given up today, else None."""
+    if kind not in GIVE_UP and kind != "walkin_detail":
+        return None
+    order, days = GIVE_UP.get(kind, (0, WALKIN_DAYS))     # order 0 = goes whatever the size
+    value = data["chips"][0][2] if data.get("chips") else ""
+    date = latest_date(value) or as_date(first_date((rows(page),), r"^last updated"))
+    return [order, date.isoformat()] if date and (today() - date).days >= days else None
+
+
+def give_up(records, have, cap=None):
+    """Records whose card is not kept, so that all cards together stay under the cap: oldest first, group by group."""
+    size = lambda r: have.get(r["image"]) or CARD_BYTES
+    live = [r for r in records if r["index"]]
+    over = sum(map(size, live)) - (cap if cap is not None else CAP_MB * 1048576)
+    gone = []
+    for r in sorted((r for r in live if r.get("rank")), key=lambda r: (r["rank"], r["url"])):
+        if over <= 0 and r["rank"][0]:
+            break
+        gone.append(r)
+        over -= size(r)
+    if over > 0:
+        print("[og] still %d MB over the cap: nothing older left to give up" % (over // 1048576 + 1))
+    return gone
+
+
+def to_generic(path, png, only=None):
+    """Point a page's share tags at a generic image. only = just these card names. True when the page changed."""
+    with open(path, encoding="utf-8", errors="surrogateescape", newline="") as fh:
+        t = fh.read()
+    i = t.find("</head>")
+    if i < 0:
+        return False
+    head = CARD_RE.sub(lambda m: m.group(1) + OG_URL + "/" + png + m.group(3) if only is None or m.group(2) in only else m.group(0), t[:i])
+    if head == t[:i]:
+        return False
+    head = OG_TYPE_JPEG_RE.sub(r"\1image/png\2", head)
+    with open(path, "w", encoding="utf-8", errors="surrogateescape", newline="") as fh:
+        fh.write(head + t[i:])
+    return True
+
+
 def collect(only=None, noindex=False):
     """[record] for every public page: sitemap + internal links of non-detail pages.
     noindex=True also takes noindex pages (expired jobs: still shared on WhatsApp)."""
@@ -413,11 +631,12 @@ def collect(only=None, noindex=False):
         who = presenter(url, kind, pools, tmap)
         if who not in ver:
             ver[who] = file_sha(os.path.join(ASSETS, "presenters", who + ".png"))
-        key = json.dumps([url, kind, data, TEMPLATE_VERSION, who, ver[who], logo], ensure_ascii=False, sort_keys=True)
+        key = json.dumps([url, kind, data, CARD_KEY, who, ver[who], logo], ensure_ascii=False, sort_keys=True)
         slug = re.sub(r"[^a-z0-9]+", "-", path_of(url).lower()).strip("-")[:70] or "home"
         rec = {"url": url, "type": kind, "evidence": ev, "data": data, "presenter": who,
                "image": "%s-%s.jpg" % (slug, sha(key.encode())[:10]),
                "index": indexable(page),
+               "rank": give_up_rank(kind, data, page),
                "current": re.findall(r'property="og:image" content="(?:%s/og|%s)/([^"]+\.jpg)"' % (re.escape(BASE), re.escape(OG_URL)), page)[:1]}
         links = ()
         if not only and not is_detail(url, page):
@@ -446,6 +665,19 @@ def write_inventory(records):
 def b64(path, mime):
     with open(path, "rb") as f:
         return "data:%s;base64,%s" % (mime, base64.b64encode(f.read()).decode())
+
+
+async def small_jpeg(page):
+    """The card as a progressive JPEG, quality 60: ~73 KB instead of ~99 KB, text just as sharp (OG-05)."""
+    try:
+        from PIL import Image
+    except ImportError:      # no Pillow: Chrome's own JPEG, ~81 KB
+        return await page.screenshot(type="jpeg", quality=60)
+    import io
+    im = Image.open(io.BytesIO(await page.screenshot(type="png"))).convert("RGB")
+    out = io.BytesIO()
+    im.save(out, "JPEG", quality=60, optimize=True, progressive=True)
+    return out.getvalue()
 
 
 async def render(records, outdir, workers=6):
@@ -477,10 +709,7 @@ async def render(records, outdir, workers=6):
                             logo=logo, who=who[name])
                 try:
                     bad = await page.evaluate("d=>draw(d)", data)
-                    for q in (74, 62, 50):
-                        jpg = await page.screenshot(type="jpeg", quality=q)
-                        if len(jpg) <= MAX_BYTES:
-                            break
+                    jpg = await small_jpeg(page)
                     with open(os.path.join(outdir, r["image"]), "wb") as f:
                         f.write(jpg)
                     if bad:
@@ -540,7 +769,7 @@ def share_text(record):
         return "", ""
     facts = {c[1]: c[2] for c in data["chips"]}
     name = re.sub(r"\s+", " ", re.sub(re.escape(word), "", data["title"], flags=re.I)).strip(" -–:,")
-    state = data["banner"]
+    state = data.get("state") or data["banner"]
     text = "%s: %s." % (name, state if state else word + " update")
     for label, shown in (("Result Date", "Result date"), ("Exam Date", "Exam date"),
                          ("Answer Key Date", "Answer key date"), ("अंतिम तिथि", "Last date")):
@@ -644,6 +873,62 @@ def repo_files():
     return {x["path"]: x.get("size", 0) for x in d.get("tree", []) if x.get("type") == "blob"}
 
 
+def send_queue(items):
+    """Write the cards to render now into the OG repo (one commit = its render workflow starts). True when accepted.
+    The token is never printed."""
+    token = re.sub(r"\s", "", os.environ.get("OG_PUSH_TOKEN", ""))
+    if not token or not items:
+        return False
+    import urllib.error, urllib.request
+    url = "https://api.github.com/repos/%s/contents/%s" % (OG_REPO, QUEUE)
+
+    def call(method, body=None):
+        req = urllib.request.Request(url, data=json.dumps(body).encode() if body else None, method=method, headers={
+            "User-Agent": "tsj-og", "Accept": "application/vnd.github+json", "Authorization": "Bearer " + token})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return json.load(r)
+
+    data = json.dumps({"generated": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                       "template": TEMPLATE_VERSION, "missing": len(items), "items": items},
+                      ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    try:
+        body = {"message": "queue: %d cards" % len(items), "content": base64.b64encode(data).decode()}
+        try:
+            body["sha"] = call("GET")["sha"]
+        except urllib.error.HTTPError as e:
+            if e.code != 404:   # 404 = first time, the file does not exist yet
+                raise
+        call("PUT", body)
+        return True
+    except Exception as e:
+        print("[og] queue not sent (%s %s): new pages keep the generic image today" % (type(e).__name__, getattr(e, "code", "")))
+        return False
+
+
+def confirm(dist, wait=300, step=15):
+    """Before the deploy: wait (at most `wait` seconds) until the queued cards are in the OG repo. Pages whose card did
+    not arrive get the generic image, so nothing broken goes live. Returns (cards queued, pages switched back)."""
+    import time
+    p = os.path.join(ROOT, PENDING)
+    if not os.path.isfile(p):
+        return 0, 0
+    with open(p, encoding="utf-8") as f:
+        pending = json.load(f)     # {card: page path}
+    end = time.time() + wait
+    while True:
+        have = repo_files()
+        late = {n: rel for n, rel in pending.items() if n not in (have or {})}
+        if not late or time.time() + step > end:
+            break
+        time.sleep(step)
+    done = 0
+    for rel in sorted(set(late.values())):
+        path = os.path.join(dist, rel)
+        if os.path.isfile(path):
+            done += to_generic(path, "og-study.png" if rel.startswith("education/") else "og-jobs.png", late)
+    return len(pending), done
+
+
 def page_urls(dirs=("jobs", "education")):
     """URLs of every detail page on disk (noindex ones are not in the sitemap)."""
     out = set()
@@ -701,11 +986,37 @@ def daily(noindex=False, dry=None):
     if noindex:
         seen = {r["url"] for r in records}
         records += collect(sorted(page_urls() - seen), noindex=True)
+    # OG-05: over the cap the oldest cards go: page -> generic image of its type, card out of `keep` = deleted by the OG repo
+    gone = give_up(records, have)
+    if gone and not dry:
+        for r in gone:
+            if os.path.isfile(file_of(r["url"])):
+                to_generic(file_of(r["url"]), GIVE_UP_PNG.get(r["type"], "og-study.png"))
+    names = {r["url"] for r in gone}
+    records = [r for r in records if r["url"] not in names]
+    # A page whose new card is not made yet keeps its previous one (same page name, other hash) instead of the generic image.
+    older = {}
+    for n in have:
+        if IMAGE_RE.match(n):
+            older[n[:-15]] = n
+    twins = {}                 # long names are cut at 70 letters: two pages may share one, then no guess is made
+    for r in records:
+        twins[r["image"][:-15]] = twins.get(r["image"][:-15], 0) + 1
+    older = {k: n for k, n in older.items() if twins.get(k) == 1}
+    if not dry:
+        inject_all([dict(r, image=older[r["image"][:-15]]) for r in records
+                    if r["index"] and r["image"] not in have and r["image"][:-15] in older], set(have))
     linked = 0 if dry else inject_all(records, set(have))
     missing = [r for r in records if r["image"] not in have and r["type"] in T and IMAGE_RE.match(r["image"])]
-    # indexable first; listings and hubs before detail pages; then by URL for a stable order
-    missing.sort(key=lambda r: (not r["index"], "_detail" in r["type"], r["url"]))
+    # indexable first; pages without any card before those that keep an older one; listings before details; then by URL
+    missing.sort(key=lambda r: (not r["index"], r["image"][:-15] in older, "_detail" in r["type"], r["url"]))
     items = [{k: r[k] for k in ("url", "image", "type", "data", "presenter", "index")} for r in missing[:MANIFEST_MAX]]
+    now = [i for i in items if i["index"]][:QUEUE_MAX]
+    pending = {} if dry or not send_queue(now) else {i["image"]: os.path.relpath(file_of(i["url"]), ROOT).replace(os.sep, "/") for i in now}
+    if pending:   # OG-03: linked today; `confirm` checks them before the deploy
+        linked += inject_all(records, set(pending))
+        with open(os.path.join(ROOT, PENDING), "w", encoding="utf-8") as f:
+            json.dump(pending, f)
     keep, switched = cards_in_use(bool(dry))
     # keep = every card a deployed page links (+ the generic PNGs); the OG repo workflow deletes the rest
     with open(dry or os.path.join(ROOT, MANIFEST), "w", encoding="utf-8") as f:
@@ -713,7 +1024,8 @@ def daily(noindex=False, dry=None):
                    "missing": len(missing), "items": items, "keep": sorted(keep | set(GENERIC_PNG))},
                   f, ensure_ascii=False, separators=(",", ":"))
     with_card = sum(1 for r in records if r["image"] in have)
-    return {"pages": len(records), "with_card": with_card, "linked_now": linked, "missing": len(missing),
+    return {"pages": len(records), "with_card": with_card, "linked_now": linked, "missing": len(missing), "queued": len(pending), "given_up": len(gone),
+            "live_mb": sum(have.get(r["image"]) or CARD_BYTES for r in records if r["index"]) // 1048576,
             "cards_in_use": len(keep), "expired_switched": switched,
             "repo_unused": sum(1 for n in have if n.endswith(".jpg") and n not in keep),
             "missing_indexable": sum(1 for r in missing if r["index"]), "repo_files": len(have),
@@ -762,7 +1074,7 @@ def render_manifest(src, out, have_list=None, max_render=1500, budget_mb=960):
     room = max(0, budget_mb * 1048576 - used)
     todo = [i for i in m.get("items", []) if IMAGE_RE.match(i.get("image", "")) and i["image"] not in have
             and i.get("type") in T and i.get("presenter") and re.fullmatch(r"[a-z]+_\d+", i["presenter"])]
-    todo = todo[:min(max_render, room // 110_000)]   # ~92 KB a card, keep a margin
+    todo = todo[:min(max_render, room // 90_000)]   # ~73 KB a card, keep a margin
     print("[og] manifest %d items (%d missing in all), OG repo %d MB used, rendering %d"
           % (len(m.get("items", [])), m.get("missing", 0), used // 1048576, len(todo)))
     if not todo:
@@ -796,7 +1108,8 @@ def prune_list(m, have, new=()):
 # ---------------------------------------------------------------- CLI
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("command", choices=["inventory", "build", "daily", "render-manifest"])
+    ap.add_argument("command", choices=["inventory", "build", "daily", "render-manifest", "confirm"])
+    ap.add_argument("dist", nargs="?", help="confirm: the folder that will be deployed")
     ap.add_argument("--noindex", action="store_true", help="daily: also noindex detail pages (expired jobs)")
     ap.add_argument("--dry-run", metavar="MANIFEST", help="daily: change no page, write the manifest here")
     ap.add_argument("--manifest", default=BASE + "/" + MANIFEST, help="render-manifest: URL or file")
@@ -816,6 +1129,10 @@ def main(argv=None):
             print("[og] daily", json.dumps(daily(a.noindex or bool(os.environ.get("OG_NOINDEX")), a.dry_run)))
         except Exception as e:   # share cards are extra: never stop the site build
             print("[og] daily failed:", type(e).__name__, str(e)[:200])
+        return 0
+    if a.command == "confirm":
+        n, back = confirm(a.dist or os.path.join(os.path.dirname(ROOT), "dist"))
+        print("[og] confirm: %d queued cards, %d pages back to the generic image" % (n, back))
         return 0
     if a.command == "render-manifest":
         render_manifest.last = (None, None)

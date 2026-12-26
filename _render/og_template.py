@@ -45,6 +45,11 @@ svg{fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-lin
  flex-direction:column;justify-content:center}
 .f small{font-size:25px;line-height:32px;color:#4A5578;white-space:nowrap;overflow:hidden}
 .f p{line-height:62px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#facts.many{display:grid;grid-template-columns:1fr 1fr;gap:10px 14px}
+#facts.many .f{padding:2px 18px;border-radius:14px}
+#facts.many .f small{font-size:23px;line-height:28px}
+#facts.many .f p{line-height:50px}
+#facts.odd .f:first-child{grid-column:1/3}
 .f.hot{background:#FFE600}
 .f.hot p{color:#C1121A}
 #items{left:24px;top:390px;width:750px;display:flex;flex-direction:column;gap:6px}
@@ -69,26 +74,30 @@ const esc=s=>String(s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[
 const svg=n=>'<svg viewBox="0 0 24 24">'+ICONS[n]+'</svg>';
 function fit(el,max,min,over){let s=max;el.style.fontSize=s+'px';while(s>min&&over()){s-=2;el.style.fontSize=s+'px';}}
 window.draw=async d=>{
+  await document.fonts.load('700 40px N','Aअ');   // measure with the real font: the first card of a run was cut
   document.documentElement.style.setProperty('--main',d.main);
   $('#logo').src=d.logo;$('#who').src=d.who;
   $('#tag').innerHTML=svg(d.icon)+'<span>'+esc(d.label)+'</span>';
   const listing=d.items.length>0;
   const t=$('#t'),box=$('#title');
-  box.style.height=listing?'92px':'216px';
-  $('#facts').style.top=listing?'312px':'434px';
-  $('#facts').style.height=listing?'72px':'116px';
+  // Detail pages (hot): every fact given, the first one yellow. 3 or 4 facts = two rows, the title gets less room.
+  const n=d.hot?d.chips.length:0,many=n>2;
+  $('#facts').className='a'+(many?' many':'')+(n===3?' odd':'');
+  box.style.height=listing?'92px':(many?'150px':(n?'216px':'330px'));
+  $('#facts').style.top=listing?'312px':(many?'368px':'434px');
+  $('#facts').style.height=listing?'72px':(many?'184px':'116px');
   const words=d.title.split(/\s+/);
   const paint=w=>{const c=Math.ceil(w.length*.55);t.innerHTML=esc(w.slice(0,c).join(' '))+' <b>'+esc(w.slice(c).join(' '))+'</b>';};
   paint(words);
   const tall=()=>t.offsetHeight>box.clientHeight;
-  fit(t,listing?62:80,listing?38:40,tall);
+  fit(t,listing?62:(many?64:80),listing?38:(many?34:40),tall);
   let w=words.slice();while(tall()&&w.length>3){w.pop();paint(w.concat('…'));}
-  // At most two facts, big enough to read in a chat thumbnail.
-  const facts=[];
-  if(d.banner)facts.push(['',d.banner,'hot']);
-  if(!listing)for(const c of d.chips){if(facts.length<2)facts.push([c[1],c[2],'']);}
+  // Other pages: at most two facts, big enough to read in a chat thumbnail.
+  const facts=n?d.chips.map((c,i)=>[c[1],c[2],i?'':'hot']):[];
+  if(!n&&d.banner)facts.push(['',d.banner,'hot']);
+  if(!listing&&!n)for(const c of d.chips){if(facts.length<2)facts.push([c[1],c[2],'']);}
   $('#facts').innerHTML=facts.map(f=>'<div class="f '+f[2]+'">'+(f[0]?'<small>'+esc(f[0])+'</small>':'')+'<p>'+esc(f[1])+'</p></div>').join('');
-  document.querySelectorAll('.f p').forEach(p=>fit(p,listing?44:50,30,()=>p.scrollWidth>p.clientWidth));
+  document.querySelectorAll('.f p').forEach(p=>fit(p,listing?44:(many?46:(n===1?64:50)),many?22:30,()=>{const r=document.createRange();r.selectNodeContents(p);return r.getBoundingClientRect().width>p.clientWidth-1;}));
   $('#items').innerHTML=d.items.map(i=>'<div>'+esc(i)+'</div>').join('');
   $('#items').style.top=facts.length?'392px':'326px';
   $('#items').style.display=listing?'flex':'none';
